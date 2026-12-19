@@ -39,7 +39,15 @@ class ThemeButtonView: NSView {
         // Color circle
         colorCircle.wantsLayer = true
         colorCircle.layer?.cornerRadius = 18
-        colorCircle.layer?.backgroundColor = themeID.getTheme().accentColor.cgColor
+        if themeID == .basic {
+            // Basic is white paper, so its swatch is white with a hairline rim
+            // instead of an accent dot that would read as just another colour.
+            colorCircle.layer?.backgroundColor = NSColor.white.cgColor
+            colorCircle.layer?.borderWidth = 1
+            colorCircle.layer?.borderColor = NSColor.separatorColor.cgColor
+        } else {
+            colorCircle.layer?.backgroundColor = themeID.getTheme().accentColor.cgColor
+        }
         addSubview(colorCircle)
         
         // Title
@@ -149,10 +157,12 @@ class ThemeGridContainer: NSView {
 
     override func layout() {
         super.layout()
-        let columns = 3
-        let spacing: CGFloat = 12
+        // Ten themes still fit the sheet's three rows: widen the grid to four
+        // columns instead of letting a fourth row run off the section.
+        let columns = buttons.count > 9 ? 4 : 3
+        let spacing: CGFloat = 10
         let buttonWidth = (bounds.width - CGFloat(columns - 1) * spacing) / CGFloat(columns)
-        let buttonHeight: CGFloat = 76
+        let buttonHeight: CGFloat = 72
         
         for (index, button) in buttons.enumerated() {
             let col = index % columns

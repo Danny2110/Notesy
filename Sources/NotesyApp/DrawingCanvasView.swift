@@ -66,6 +66,19 @@ final class DrawingCanvasView: NSView {
 
     /// Called after a stroke, an erase gesture, a clear or an undo/redo changed the ink.
     var onDrawingChanged: (() -> Void)?
+    /// Called when a stroke is committed to the drawing. The workspace uses it to
+    /// write the sidecar immediately, so a crash or quit mid-stroke keeps the
+    /// ink that was on the screen.
+    var onStrokeCommitted: (() -> Void)?
+
+    /// Textured paper sheet painted behind the ink, aspect-fill. Nil draws the
+    /// flat `backgroundColor` instead.
+    var paperImage: NSImage? {
+        didSet {
+            invalidateRenderedContent()
+            needsDisplay = true
+        }
+    }
 
     /// Image painted behind the ink, aspect-fit: an imported Apple Notes drawing
     /// the user can keep adding to. Included in `thumbnail(size:)` output.
@@ -125,6 +138,9 @@ final class DrawingCanvasView: NSView {
         let page = CGRect(origin: .zero, size: size)
         backgroundColor.setFill()
         page.fill()
+        if let paper = paperImage {
+            blitUnflipped(paper, in: filledRect(for: paper.size, in: page))
+        }
 
         if let art = backgroundImage {
             blitUnflipped(art, in: fittedRect(for: art.size, in: page))
@@ -304,12 +320,13 @@ final class DrawingCanvasView: NSView {
 
         backgroundColor.setFill()
         clip.fill()
+        drawPaper(clippedTo: clip)
 
         // Imported art sits under the ink, aspect-fit on the paper.
         drawBackgroundImage()
 
         if let image = committedImage {
-            blit(image, in: bounds)
+            blit(image, in: committedImageRect)
         }
 
         if let tile = liveTile, !liveTileRect.isNull {
@@ -321,6 +338,7 @@ final class DrawingCanvasView: NSView {
                 // including the paper and any background art.
                 backgroundColor.setFill()
                 tileRect.fill()
+                drawPaper(clippedTo: tileRect)
                 NSGraphicsContext.saveGraphicsState()
                 NSBezierPath(rect: tileRect).addClip()
                 drawBackgroundImage()
@@ -328,6 +346,15 @@ final class DrawingCanvasView: NSView {
                 blit(tile, in: tileRect)
             }
         }
+    }
+
+    /// Textured paper, aspect-filled so the grain covers the whole sheet.
+    private func drawPaper(clippedTo clip: CGRect) {
+        guard let paper = paperImage else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: clip).addClip()
+        blit(paper, in: filledRect(for: paper.size, in: bounds))
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func drawBackgroundImage() {
@@ -371,6 +398,17 @@ final class DrawingCanvasView: NSView {
         return fittedRect(for: image.size, in: bounds)
     }
 
+    private func filledRect(for contentSize: NSSize, in host: CGRect) -> CGRect {
+        guard contentSize.width > 0, contentSize.height > 0,
+              host.width > 0, host.height > 0 else { return .null }
+        let scale = max(host.width / contentSize.width, host.height / contentSize.height)
+        let width = contentSize.width * scale
+        let height = contentSize.height * scale
+        return CGRect(x: host.minX + (host.width - width) / 2,
+                      y: host.minY + (host.height - height) / 2,
+                      width: width, height: height)
+    }
+
     private func fittedRect(for contentSize: NSSize, in host: CGRect) -> CGRect {
         guard contentSize.width > 0, contentSize.height > 0,
               host.width > 0, host.height > 0 else { return .null }
@@ -403,10 +441,27 @@ final class DrawingCanvasView: NSView {
     private func ensureCommittedImage() {
         let scale = renderingScale
         guard bounds.width > 0, bounds.height > 0 else { return }
-        if committedImage != nil, committedImageScale == scale, committedImageRect == bounds { return }
-        committedImage = drawing.image(from: bounds, scale: scale)
-        committedImageRect = bounds
+        // Cache only the slice the scroll view can show (plus a margin). Caching
+        // the whole page meant a 1600×2200 drawing at retina scale allocated
+        // ~56 MB and re-rendered all of it on every stroke.
+        var target = visibleRect.insetBy(dx: -160, dy: -160)
+        if target.isEmpty { target = bounds }
+        target = target.intersection(bounds)
+        guard !target.isEmpty else { return }
+        if committedImage != nil, committedImageScale == scale, committedImageRect == target { return }
+        committedImage = drawing.image(from: drawingRect(target), scale: scale)
+        committedImageRect = target
         committedImageScale = scale
+    }
+
+    /// View space (flipped, y down, `bounds`-relative) to drawing space
+    /// (bottom-left origin), the inverse of `viewRect`.
+    private func drawingRect(_ rect: CGRect) -> CGRect {
+        guard !rect.isNull else { return .null }
+        return CGRect(x: rect.minX,
+                      y: bounds.height - rect.maxY,
+                      width: rect.width,
+                      height: rect.height)
     }
 
     /// Re-renders only the region the live stroke covers, growing to include everything
@@ -835,6 +890,7 @@ final class DrawingCanvasView: NSView {
             snapshotIndex = 0
         }
         recordHistory(current, actionName: gestureActionName)
+        onStrokeCommitted?()
     }
 
     private var gestureActionName: String {

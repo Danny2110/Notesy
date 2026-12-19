@@ -6,6 +6,13 @@ public final class HapticCanvasView: PaperCanvasView, LiquidGlassBoxViewDelegate
     public var connections: [NoteConnection] = [] { didSet { setNeedsConnectionRedraw() } }
     public var onConnectionCreated: ((NoteConnection) -> Void)?
     public var onCanvasChanged: (() -> Void)?
+    /// A button card was clicked: (card id, button).
+    public var onButtonActivated: ((UUID, NoteButton) -> Void)?
+    /// A card's menu asked to add/edit (non-nil) or remove (nil) its button.
+    public var onButtonEditRequested: ((UUID, NoteButton?) -> Void)?
+    /// A card's button got a named tint (nil = accent) or asked for custom.
+    public var onButtonColorPicked: ((UUID, String?) -> Void)?
+    public var onButtonCustomColorRequested: ((UUID) -> Void)?
     public var cards: [(UUID, LiquidGlassBoxView)] { boxOrder.compactMap { id in boxes[id].map { (id, $0) } } }
     private var boxes: [UUID: LiquidGlassBoxView] = [:]
     private var boxOrder: [UUID] = []
@@ -243,6 +250,20 @@ public final class HapticCanvasView: PaperCanvasView, LiquidGlassBoxViewDelegate
         notifyCanvasChanged()
     }
 
+    /// A picture dropped on a card is copied into the library before the card
+    /// ever shows it, so the board keeps its picture when the file moves.
+    public func glassBox(_ box: LiquidGlassBoxView, didReceiveImage image: NSImage, sourceURL: URL?) {
+        let base = sourceURL?.deletingPathExtension().lastPathComponent ?? "canvas"
+        if let name = CanvasImageMedia.store(image, baseName: base) {
+            box.displayImage(image, assetName: name)
+        } else {
+            // Encoding failed: showing the live file beats an empty card, and
+            // the legacy path is still exported.
+            box.displayImage(image, sourceURL: sourceURL)
+        }
+        notifyCanvasChanged()
+    }
+
     public func glassBoxDidClickConnectionAnchor(_ box: LiquidGlassBoxView) {
         guard let id = boxIDs[ObjectIdentifier(box)] else { return }
         if pendingSourceID == nil {
@@ -258,6 +279,53 @@ public final class HapticCanvasView: PaperCanvasView, LiquidGlassBoxViewDelegate
     }
 
     public func glassBoxDidChangeContent(_ box: LiquidGlassBoxView) { notifyCanvasChanged() }
+
+    public func glassBoxDidActivateButton(_ box: LiquidGlassBoxView) {
+        guard let id = boxIDs[ObjectIdentifier(box)], let button = box.button else { return }
+        onButtonActivated?(id, button)
+    }
+
+    public func glassBox(_ box: LiquidGlassBoxView, didRequestButtonEdit edit: Bool) {
+        guard let id = boxIDs[ObjectIdentifier(box)] else { return }
+        onButtonEditRequested?(id, edit ? box.button : nil)
+    }
+
+    public func glassBoxDidRemoveButton(_ box: LiquidGlassBoxView) {
+        guard let id = boxIDs[ObjectIdentifier(box)] else { return }
+        updateButton(nil, for: id)
+    }
+
+    public func glassBox(_ box: LiquidGlassBoxView, didPickButtonColor hex: String?) {
+        guard let id = boxIDs[ObjectIdentifier(box)] else { return }
+        onButtonColorPicked?(id, hex)
+    }
+
+    public func glassBoxDidRequestCustomButtonColor(_ box: LiquidGlassBoxView) {
+        guard let id = boxIDs[ObjectIdentifier(box)] else { return }
+        onButtonCustomColorRequested?(id)
+    }
+
+    /// Adds a card that carries a button, centred in the visible part of the
+    /// canvas so it lands where the user is looking.
+    @discardableResult
+    public func addButtonCard(button: NoteButton) -> LiquidGlassBoxView {
+        let visible = visibleRect
+        let size = NSSize(width: 300, height: 170)
+        let origin = NSPoint(x: visible.midX - size.width / 2,
+                             y: visible.midY - size.height / 2)
+        // The card's title explains the action; the button carries its label.
+        let box = addBox(frame: NSRect(origin: origin, size: size), title: button.subtitle)
+        box.button = button
+        return box
+    }
+
+    /// Replaces the button on an existing card. Passing nil removes it.
+    public func updateButton(_ button: NoteButton?, for id: UUID) {
+        guard let box = boxes[id] else { return }
+        box.button = button
+        if let button { box.title = button.subtitle }
+        notifyCanvasChanged()
+    }
 
     public func glassBox(_ box: LiquidGlassBoxView, moveToLayer index: Int) {
         guard let id = boxIDs[ObjectIdentifier(box)], (0..<10).contains(index) else { return }
@@ -373,7 +441,9 @@ public final class HapticCanvasView: PaperCanvasView, LiquidGlassBoxViewDelegate
     public func exportBlocks() -> [NoteBlock] {
         cards.map { id, box in
             NoteBlock(id: id, text: box.title, body: box.noteBody, position: CanvasPoint(x: box.frame.minX, y: box.frame.minY),
-                      size: CanvasSize(width: box.frame.width, height: box.frame.height), assetURL: box.assetURL, layerIndex: boxLayers[id, default: 0])
+                      size: CanvasSize(width: box.frame.width, height: box.frame.height), assetURL: box.assetURL,
+                      assetName: box.assetName, layerIndex: boxLayers[id, default: 0],
+                      button: box.button)
         }
     }
 
@@ -381,16 +451,30 @@ public final class HapticCanvasView: PaperCanvasView, LiquidGlassBoxViewDelegate
         let priorCallback = onCanvasChanged
         onCanvasChanged = nil
         for id in boxOrder { removeBox(id: id) }
+        var adoptedLegacyPictures = false
         for block in blocks {
             let box = addBox(id: block.id,
                              frame: NSRect(x: block.position.x, y: block.position.y, width: block.size.width, height: block.size.height),
                              title: block.text, layerIndex: block.layerIndex)
             box.noteBody = block.body
-            if let url = block.assetURL, let image = NSImage(contentsOf: url) { box.displayImage(image, sourceURL: url) }
+            box.button = block.button
+            if let name = block.assetName, let image = CanvasImageMedia.image(named: name) {
+                box.displayImage(image, assetName: name)
+            } else if let url = block.assetURL, let image = NSImage(contentsOf: url) {
+                // A card from an older build knows only a path. Copy the bytes in
+                // now, so the next save carries the picture instead of the path.
+                if let name = CanvasImageMedia.store(image, baseName: url.deletingPathExtension().lastPathComponent) {
+                    box.displayImage(image, assetName: name)
+                    adoptedLegacyPictures = true
+                } else {
+                    box.displayImage(image, sourceURL: url)
+                }
+            }
         }
         connections = savedConnections
         onCanvasChanged = priorCallback
         setNeedsConnectionRedraw()
+        if adoptedLegacyPictures { notifyCanvasChanged() }
     }
 
     /// Ray/axis-aligned-rectangle intersection from center toward target.

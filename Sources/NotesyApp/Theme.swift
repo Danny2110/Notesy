@@ -65,12 +65,13 @@ struct NotesyTheme {
 // MARK: - Theme IDs
 
 enum ThemeID: String, CaseIterable, Identifiable, Codable {
-    case amber, blue, purple, green, red, ocean, midnight, forest, rose
+    case basic, amber, blue, purple, green, red, ocean, midnight, forest, rose
 
     var id: String { rawValue }
 
     var name: String {
         switch self {
+        case .basic: return "Basic"
         case .amber: return "Amber"
         case .blue: return "Blue"
         case .purple: return "Purple"
@@ -86,6 +87,7 @@ enum ThemeID: String, CaseIterable, Identifiable, Codable {
     /// Accent used in the light palette.
     fileprivate var lightAccent: NSColor {
         switch self {
+        case .basic: return srgb(0.23, 0.23, 0.25)
         case .amber: return srgb(0.94, 0.65, 0.22)
         case .blue: return srgb(0.28, 0.51, 0.93)
         case .purple: return srgb(0.65, 0.34, 0.92)
@@ -101,6 +103,7 @@ enum ThemeID: String, CaseIterable, Identifiable, Codable {
     /// Accent used in the dark palette (brighter so it survives a dark surface).
     fileprivate var darkAccent: NSColor {
         switch self {
+        case .basic: return srgb(0.80, 0.80, 0.82)
         case .amber: return srgb(0.99, 0.76, 0.36)
         case .blue: return srgb(0.45, 0.66, 1.00)
         case .purple: return srgb(0.79, 0.53, 0.99)
@@ -120,6 +123,42 @@ enum ThemeID: String, CaseIterable, Identifiable, Codable {
 // MARK: - Palette construction
 
 private func makeTheme(_ id: ThemeID, dark: Bool) -> NotesyTheme {
+    // Basic is deliberately neutral: pure white paper in light mode and a
+    // graphite surface in dark mode, with no accent colour bleeding into the
+    // chrome. Every other theme is built by blending its accent into the paper.
+    if id == .basic {
+        if dark {
+            return NotesyTheme(
+                id: id,
+                accentColor: id.darkAccent,
+                lightBackground: srgb(1, 1, 1),
+                darkBackground: srgb(0.105, 0.105, 0.115),
+                contentBackground: srgb(0.135, 0.135, 0.145),
+                cardBackground: srgb(0.175, 0.175, 0.185),
+                selectionHighlight: withAlpha(srgb(1, 1, 1), 0.16),
+                borderColor: withAlpha(srgb(1, 1, 1), 0.18),
+                textPrimary: srgb(0.95, 0.95, 0.96),
+                textSecondary: srgb(0.75, 0.75, 0.77),
+                textTertiary: srgb(0.56, 0.56, 0.59),
+                readingBackground: srgb(0.16, 0.16, 0.17)
+            )
+        }
+        return NotesyTheme(
+            id: id,
+            accentColor: id.lightAccent,
+            lightBackground: srgb(1, 1, 1),
+            darkBackground: srgb(0.105, 0.105, 0.115),
+            contentBackground: srgb(1, 1, 1),
+            cardBackground: srgb(1, 1, 1),
+            selectionHighlight: withAlpha(id.lightAccent, 0.10),
+            borderColor: withAlpha(id.lightAccent, 0.16),
+            textPrimary: srgb(0.08, 0.08, 0.10),
+            textSecondary: srgb(0.38, 0.38, 0.41),
+            textTertiary: srgb(0.60, 0.60, 0.63),
+            readingBackground: srgb(1, 1, 1)
+        )
+    }
+
     if dark {
         let accent = id.darkAccent
         let chrome = blend(srgb(0.116, 0.112, 0.118), accent, 0.12)
@@ -180,6 +219,7 @@ func themeForID(_ id: ThemeID) -> NotesyTheme {
     notesyPalette(for: id, dark: false)
 }
 
+let basicTheme = themeForID(.basic)
 let amberTheme = themeForID(.amber)
 let blueTheme = themeForID(.blue)
 let purpleTheme = themeForID(.purple)
@@ -214,4 +254,45 @@ extension UserDefaults {
 func getCurrentTheme() -> NotesyTheme {
     let id = UserDefaults.standard.selectedThemeID ?? .amber
     return themeForID(id).resolved(for: NSApp.effectiveAppearance)
+}
+
+// MARK: - Paper texture
+
+/// Optional textured paper for the note page. The texture is a photo of paper,
+/// composed over the theme's own page colour so a dark theme keeps its dark
+/// paper (and its light text) while still showing the grain.
+@MainActor
+enum PaperTexture {
+    static let defaultsKey = "notesyPaperTexture"
+
+    static var isEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: defaultsKey) }
+        set { UserDefaults.standard.set(newValue, forKey: defaultsKey) }
+    }
+
+    private static var cache: [String: NSImage] = [:]
+
+    /// The composed page sheet for a theme, or nil while the option is off.
+    static func image(for theme: NotesyTheme) -> NSImage? {
+        guard isEnabled, let base = NSImage(named: "PaperTexture") else { return nil }
+        let key = "\(theme.id.rawValue)-\(theme.readingBackground.description)"
+        if let cached = cache[key] { return cached }
+
+        let size = base.size
+        let composed = NSImage(size: size)
+        composed.lockFocus()
+        let rect = NSRect(origin: .zero, size: size)
+        theme.readingBackground.setFill()
+        rect.fill()
+        // Multiply keeps the theme's page colour and borrows only the grain.
+        base.draw(in: rect, from: .zero, operation: .multiply, fraction: 0.55)
+        composed.unlockFocus()
+        cache[key] = composed
+        return composed
+    }
+
+    /// Drops composed sheets so a theme or appearance switch rebuilds them.
+    static func invalidateCache() {
+        cache.removeAll()
+    }
 }

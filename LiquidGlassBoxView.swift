@@ -8,6 +8,19 @@ public protocol LiquidGlassBoxViewDelegate: AnyObject {
     func glassBoxDidRequestDeletion(_ box: LiquidGlassBoxView)
     func glassBox(_ box: LiquidGlassBoxView, moveToLayer index: Int)
     func glassBoxDidChangeContent(_ box: LiquidGlassBoxView)
+    /// A button card was clicked.
+    func glassBoxDidActivateButton(_ box: LiquidGlassBoxView)
+    /// The card's right-click menu asked to add or edit its button.
+    func glassBox(_ box: LiquidGlassBoxView, didRequestButtonEdit edit: Bool)
+    /// The card's right-click menu asked to delete its button outright.
+    func glassBoxDidRemoveButton(_ box: LiquidGlassBoxView)
+    /// A named tint (nil = accent) was picked for the card's button.
+    func glassBox(_ box: LiquidGlassBoxView, didPickButtonColor hex: String?)
+    /// The card's menu asked for the system colour picker.
+    func glassBoxDidRequestCustomButtonColor(_ box: LiquidGlassBoxView)
+    /// A picture was dropped on the card. The canvas owns storage: it embeds
+    /// the bytes in the library and hands the card a name back.
+    func glassBox(_ box: LiquidGlassBoxView, didReceiveImage image: NSImage, sourceURL: URL?)
 }
 
 /// A native Liquid Glass card with an optional clipped image and perimeter anchors.
@@ -16,7 +29,54 @@ public final class LiquidGlassBoxView: NSView {
     public weak var delegate: LiquidGlassBoxViewDelegate?
     public var gridSnappingEnabled = true
     public private(set) var assetURL: URL?
+    /// Name of the card's picture inside the library's asset envelope. Set by
+    /// the canvas once the dropped bytes are stored; nil for text cards and for
+    /// cards made before pictures were embedded.
+    public private(set) var assetName: String?
     public var noteBody = "" { didSet { if bodyView.string != noteBody { bodyView.string = noteBody } } }
+    /// The clickable button this card carries, if any. A button card keeps its
+    /// title and body, so it can describe what the button does.
+    public var button: NoteButton? {
+        didSet {
+            buttonView?.removeFromSuperview()
+            buttonView = nil
+            guard let button else { needsLayout = true; return }
+            let view = NSButton(title: button.title, target: self, action: #selector(activateButton))
+            view.bezelStyle = .regularSquare
+            view.isBordered = false
+            view.controlSize = .regular
+            view.font = .systemFont(ofSize: 13, weight: .semibold)
+            view.toolTip = button.subtitle
+            view.setAccessibilityLabel("Button \(button.title)")
+            view.wantsLayer = true
+            contentHost.addSubview(view)
+            buttonView = view
+            applyButtonStyle()
+            needsLayout = true
+        }
+    }
+    private var buttonView: NSButton?
+
+    /// Paints the card's button: a tinted pill whose colour follows the button's
+    /// stored tint, readable in light and dark.
+    private func applyButtonStyle() {
+        guard let buttonView, let button else { return }
+        let tint = NoteButtonColors.color(forHex: button.colorHex)
+        let radius = min(max(buttonView.frame.height / 2, 10), 22)
+        buttonView.layer?.cornerRadius = radius
+        buttonView.layer?.backgroundColor = NoteButtonColors
+            .fillColor(for: tint, appearance: effectiveAppearance).cgColor
+        buttonView.layer?.borderWidth = 1
+        buttonView.layer?.borderColor = NoteButtonColors.borderColor(for: tint).cgColor
+        let content = NoteButtonColors.contentColor(for: tint, appearance: effectiveAppearance)
+        buttonView.contentTintColor = content
+        buttonView.attributedTitle = NSAttributedString(
+            string: button.title,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: content
+            ])
+    }
     private let contentHost = FlippedContentView()
     private let glassSurface = GlassSurfaceView(frame: .zero)
     private let imageView = NSImageView()
@@ -117,6 +177,7 @@ public final class LiquidGlassBoxView: NSView {
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyDynamicColors()
+        applyButtonStyle()
     }
 
     public override func layout() {
@@ -129,9 +190,17 @@ public final class LiquidGlassBoxView: NSView {
                                   width: max(0, bounds.width - inset * 2),
                                   height: max(0, titleHeight))
         let bodyTop = titleField.frame.maxY + 4
-        bodyScrollView.frame = NSRect(x: inset, y: bodyTop,
+        var contentTop = bodyTop
+        if let buttonView {
+            let height: CGFloat = 26
+            buttonView.frame = NSRect(x: inset, y: bodyTop,
+                                      width: max(0, bounds.width - inset * 2), height: height)
+            applyButtonStyle()
+            contentTop = bodyTop + height + 6
+        }
+        bodyScrollView.frame = NSRect(x: inset, y: contentTop,
                                       width: max(0, bounds.width - inset * 2),
-                                      height: max(0, bounds.height - bodyTop - 12))
+                                      height: max(0, bounds.height - contentTop - 12))
         let textWidth = max(0, bodyScrollView.contentSize.width)
         let textHeight = max(0, bodyScrollView.contentSize.height)
         bodyView.textContainer?.containerSize = NSSize(width: textWidth, height: CGFloat.greatestFiniteMagnitude)
@@ -179,10 +248,15 @@ public final class LiquidGlassBoxView: NSView {
         anchorLayer.path = path
     }
 
-    public func displayImage(_ image: NSImage, sourceURL: URL? = nil) {
+    /// Shows a picture on the card. `assetName` is the library copy that will
+    /// be saved; `sourceURL` is only kept for cards saved before pictures were
+    /// embedded, so the old path is never treated as the truth when a name is
+    /// present.
+    public func displayImage(_ image: NSImage, assetName: String? = nil, sourceURL: URL? = nil) {
         imageView.image = image
         imageView.isHidden = false
-        assetURL = sourceURL
+        self.assetName = assetName
+        self.assetURL = assetName == nil ? sourceURL : nil
         needsLayout = true
     }
 
@@ -257,12 +331,53 @@ public final class LiquidGlassBoxView: NSView {
         let moveItem = NSMenuItem(title: "Move to Layer", action: nil, keyEquivalent: "")
         menu.addItem(moveItem)
         menu.setSubmenu(layerMenu, for: moveItem)
+        if button != nil {
+            let colorMenu = NSMenu(title: "Button Color")
+            for option in NoteButtonColors.palette {
+                let item = NSMenuItem(title: option.name, action: #selector(pickButtonColor(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = option.hex ?? ""
+                item.state = (button?.colorHex ?? nil) == option.hex ? .on : .off
+                item.image = NoteButtonColors.swatch(forHex: option.hex)
+                colorMenu.addItem(item)
+            }
+            colorMenu.addItem(.separator())
+            let custom = NSMenuItem(title: "Custom…", action: #selector(customButtonColor), keyEquivalent: "")
+            custom.target = self
+            colorMenu.addItem(custom)
+            let colorItem = NSMenuItem(title: "Button Color", action: nil, keyEquivalent: "")
+            menu.addItem(colorItem)
+            menu.setSubmenu(colorMenu, for: colorItem)
+        }
+        menu.addItem(.separator())
+        let buttonItem = NSMenuItem(title: button == nil ? "Add Button…" : "Edit Button…",
+                                    action: #selector(editButton), keyEquivalent: "")
+        buttonItem.target = self
+        menu.addItem(buttonItem)
+        if button != nil {
+            let removeItem = NSMenuItem(title: "Remove Button", action: #selector(removeButton), keyEquivalent: "")
+            removeItem.target = self
+            menu.addItem(removeItem)
+        }
         menu.addItem(.separator())
         let item = NSMenuItem(title: "Delete Note", action: #selector(deleteNote), keyEquivalent: "")
         item.target = self
         menu.addItem(item)
         return menu
     }
+
+    /// Debug seam: presses the card's button through AppKit, so the click path
+    /// can be checked without the pointer.
+    public func debugClickButton() { buttonView?.performClick(nil) }
+
+    @objc private func activateButton() { delegate?.glassBoxDidActivateButton(self) }
+    @objc private func editButton() { delegate?.glassBox(self, didRequestButtonEdit: true) }
+    @objc private func removeButton() { delegate?.glassBoxDidRemoveButton(self) }
+    @objc private func pickButtonColor(_ sender: NSMenuItem) {
+        let raw = sender.representedObject as? String ?? ""
+        delegate?.glassBox(self, didPickButtonColor: raw.isEmpty ? nil : raw)
+    }
+    @objc private func customButtonColor() { delegate?.glassBoxDidRequestCustomButtonColor(self) }
 
     public override func keyDown(with event: NSEvent) {
         if event.keyCode == 51 || event.keyCode == 117 {
@@ -292,7 +407,13 @@ public final class LiquidGlassBoxView: NSView {
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let (image, url) = readImage(from: sender) else { return false }
-        displayImage(image, sourceURL: url)
+        // The canvas stores the bytes inside the library; a card that stored
+        // only the path lost its picture as soon as the file moved.
+        if let delegate {
+            delegate.glassBox(self, didReceiveImage: image, sourceURL: url)
+        } else {
+            displayImage(image, sourceURL: url)
+        }
         return true
     }
 

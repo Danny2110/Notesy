@@ -65,6 +65,10 @@ final class DrawingEditorView: NSView {
     ]
 
     private let paletteGlass = GlassSurfaceView.bar(cornerRadius: 18)
+    private let scrollView = DrawingScrollView()
+    /// New drawings get a page bigger than the window so there is something to
+    /// pan and zoom. Drawings authored before pages existed keep their own size.
+    static let defaultCanvasSize = CGSize(width: 1600, height: 2200)
     private let paletteContent = PaletteContentView()
     private var toolButtons: [(tool: DrawingCanvasView.Tool, button: PaletteButton)] = []
     private var colorButtons: [(color: NSColor, button: PaletteButton)] = []
@@ -82,13 +86,25 @@ final class DrawingEditorView: NSView {
     /// True once the user picks a swatch; theme changes then leave the ink alone.
     private var hasPickedColor = false
     private var lastInkTool: DrawingCanvasView.Tool = .monoline
+    /// Ink colour per tool, kept in `UserDefaults` so a pencil colour survives
+    /// switching tools, switching notes, and relaunching.
+    private static let colorDefaultsKey = "notesyToolInkColors"
 
     // MARK: - Init
 
     override init(frame frameRect: NSRect) {
         canvas = DrawingCanvasView()
         super.init(frame: frameRect)
-        addSubview(canvas)
+        scrollView.documentView = canvas
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.allowsMagnification = true
+        scrollView.minMagnification = 0.25
+        scrollView.maxMagnification = 4
+        addSubview(scrollView)
+        setCanvasSize(Self.defaultCanvasSize)
         buildPalette()
     }
 
@@ -131,6 +147,7 @@ final class DrawingEditorView: NSView {
     }
 
     private func applyPaperColor() {
+        canvas.paperImage = showsPaper ? PaperTexture.image(for: theme) : nil
         canvas.backgroundColor = showsPaper ? theme.readingBackground : .clear
     }
 
@@ -197,10 +214,44 @@ final class DrawingEditorView: NSView {
         var gap: CGFloat
     }
 
+    /// The size of the drawing page in points. Fixed per note so strokes do not
+    /// slide when the window is resized.
+    var canvasSize: CGSize { canvas.frame.size }
+
+    /// Sets the page size and returns the view to the top-left at 100%.
+    func setCanvasSize(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        if canvas.frame.size != size {
+            canvas.frame = CGRect(origin: .zero, size: size)
+        }
+        scrollView.magnification = 1
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
-        canvas.frame = bounds
+        scrollView.frame = bounds
         layoutPalette()
+    }
+
+    /// Debug seam: the page and viewport geometry, so a headless run can prove
+    /// the drawing pans and zooms without a two-finger gesture.
+    func debugScrollReport() -> String {
+        let visible = scrollView.documentVisibleRect
+        return String(format: "page=%.0fx%.0f visible=%.0fx%.0f origin=%.0f,%.0f zoom=%.2f",
+                      canvas.frame.width, canvas.frame.height,
+                      visible.width, visible.height,
+                      visible.minX, visible.minY,
+                      scrollView.magnification)
+    }
+
+    func debugScroll(to point: CGPoint, magnification: CGFloat) {
+        let clamped = min(max(magnification, scrollView.minMagnification), scrollView.maxMagnification)
+        scrollView.setMagnification(clamped, centeredAt: point)
+        scrollView.contentView.scroll(to: point)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     private func layoutPalette() {
@@ -357,8 +408,15 @@ final class DrawingEditorView: NSView {
     @objc private func pickTool(_ sender: NSButton) {
         guard let raw = sender.identifier?.rawValue,
               let tool = DrawingCanvasView.Tool(rawValue: raw) else { return }
+        // The outgoing tool keeps whatever colour it was last used with.
+        rememberColorForCurrentTool()
         if tool != .eraser { lastInkTool = tool }
         canvas.tool = tool
+        if tool != .eraser, let saved = Self.savedColor(for: tool) {
+            canvas.inkColor = saved
+            hasPickedColor = true
+        }
+        for (_, button) in widthButtons { button.previewColor = canvas.inkColor }
         refreshSelection()
     }
 
@@ -367,6 +425,7 @@ final class DrawingEditorView: NSView {
         canvas.inkColor = colorButtons[index].color
         hasPickedColor = true
         if canvas.tool == .eraser { canvas.tool = lastInkTool }
+        rememberColorForCurrentTool()
         for (_, button) in widthButtons { button.previewColor = canvas.inkColor }
         refreshSelection()
     }
@@ -390,6 +449,25 @@ final class DrawingEditorView: NSView {
     @objc private func clearTapped() {
         canvas.clear()
         refreshSelection()
+    }
+
+    /// Writes the colour on the canvas under the tool that is using it.
+    private func rememberColorForCurrentTool() {
+        guard canvas.tool != .eraser else { return }
+        Self.storeColor(canvas.inkColor, for: canvas.tool)
+    }
+
+    private static func savedColor(for tool: DrawingCanvasView.Tool) -> NSColor? {
+        guard let stored = UserDefaults.standard.dictionary(forKey: colorDefaultsKey) as? [String: [Double]],
+              let parts = stored[tool.rawValue], parts.count == 3 else { return nil }
+        return NSColor(srgbRed: parts[0], green: parts[1], blue: parts[2], alpha: 1)
+    }
+
+    private static func storeColor(_ color: NSColor, for tool: DrawingCanvasView.Tool) {
+        guard let rgb = color.usingColorSpace(.sRGB) else { return }
+        var stored = (UserDefaults.standard.dictionary(forKey: colorDefaultsKey) as? [String: [Double]]) ?? [:]
+        stored[tool.rawValue] = [Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
+        UserDefaults.standard.set(stored, forKey: colorDefaultsKey)
     }
 
     private func refreshSelection() {
@@ -499,5 +577,26 @@ private final class PaletteButton: NSButton {
             path.fill()
         }
         super.draw(dirtyRect)
+    }
+}
+
+/// Scroll view for a drawing page.
+///
+/// Two-finger scrolling pans the page and pinch zooms it out of the box; ⌘ plus
+/// the scroll wheel zooms around the pointer, which is what people reach for
+/// with a mouse.
+final class DrawingScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        guard event.modifierFlags.contains(.command) else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.deltaY
+        guard delta != 0 else { return }
+        let factor = 1 + delta * 0.01
+        let target = min(max(magnification * factor, minMagnification), maxMagnification)
+        guard abs(target - magnification) > 0.0001 else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        setMagnification(target, centeredAt: point)
     }
 }

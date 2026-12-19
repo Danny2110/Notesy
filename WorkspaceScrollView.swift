@@ -37,12 +37,24 @@ public class PaperCanvasView: NSView {
 
     public override var isFlipped: Bool { true }
 
+    /// The Basic theme has no accent or warm paper tone: its canvas is a plain
+    /// white (or graphite) sheet with neutral gray dots, matching the chrome.
+    public var neutralPaper = false { didSet { needsDisplay = true } }
+
     /// Same endpoints as `AmbientBackdropView(tone: .paper)`; glass chrome needs
     /// a ramp behind it or its edges and blur read as flat gray.
     private var paperGradient: NSGradient? {
         let top: NSColor
         let bottom: NSColor
-        if isDarkAppearance {
+        if neutralPaper {
+            if isDarkAppearance {
+                top = NSColor(srgbRed: 0.150, green: 0.150, blue: 0.158, alpha: 1)
+                bottom = NSColor(srgbRed: 0.098, green: 0.098, blue: 0.105, alpha: 1)
+            } else {
+                top = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1)
+                bottom = NSColor(srgbRed: 0.965, green: 0.965, blue: 0.972, alpha: 1)
+            }
+        } else if isDarkAppearance {
             top = NSColor(srgbRed: 0.125, green: 0.122, blue: 0.118, alpha: 1)
             bottom = NSColor(srgbRed: 0.086, green: 0.084, blue: 0.082, alpha: 1)
         } else {
@@ -57,7 +69,12 @@ public class PaperCanvasView: NSView {
     }
 
     private var dotColor: NSColor {
-        isDarkAppearance
+        if neutralPaper {
+            return isDarkAppearance
+                ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.10)
+                : NSColor(srgbRed: 0.50, green: 0.50, blue: 0.52, alpha: 0.26)
+        }
+        return isDarkAppearance
             ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.12)
             : NSColor(srgbRed: 0.66, green: 0.62, blue: 0.57, alpha: 0.34)
     }

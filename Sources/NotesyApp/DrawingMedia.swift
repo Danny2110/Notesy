@@ -1,20 +1,132 @@
 import AppKit
 
-/// File storage for drawings that live beside the notes store, so the JSON
-/// document stays small and every write is atomic.
+/// Storage for drawing files.
+///
+/// The drawing bytes themselves belong to the library: every save embeds them
+/// in `Notes.nty`, and a load puts them back. What lives on disk is only a
+/// working cache in Application Support, so the iCloud folder holds one file
+/// (`Notes.nty`) and deleting a stray `Media` folder cannot lose ink.
 enum DrawingMedia {
-    /// Directory holding imported drawing images.
+    /// Working cache of drawing files for this Mac. Never synced: the bytes in
+    /// `Notes.nty` are the copy that travels.
     static var drawingsDirectory: URL {
-        notesDirectory.appendingPathComponent("Media/drawings", isDirectory: true)
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let directory = support.appendingPathComponent("Notesy/Media/drawings", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            try? FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+        return directory
     }
 
-    /// Directory holding `Notes.json`.
+    /// Directory holding `Notes.json`. Only used to find drawings written by
+    /// builds that kept them beside the store.
     static var notesDirectory: URL {
         let icloud = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/Documents/Notesy", isDirectory: true)
         if FileManager.default.fileExists(atPath: icloud.path) { return icloud }
         return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Notesy", isDirectory: true)
+    }
+
+    /// Where drawing files lived before the store embedded them.
+    private static var legacyDrawingsDirectories: [URL] {
+        var directories = [notesDirectory.appendingPathComponent("Media/drawings", isDirectory: true)]
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        directories.append(documents.appendingPathComponent("Notesy/Media/drawings", isDirectory: true))
+        directories.append(FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/CanvasNotes/Media/drawings", isDirectory: true))
+        return directories
+    }
+
+    /// Copies drawing files that a previous build left beside the store into the
+    /// cache, so the first save after an update still embeds every drawing.
+    static func migrateLegacyFiles() {
+        let manager = FileManager.default
+        let target = drawingsDirectory
+        for legacy in legacyDrawingsDirectories where manager.fileExists(atPath: legacy.path) {
+            guard let files = try? manager.contentsOfDirectory(
+                at: legacy,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for file in files {
+                let ext = file.pathExtension.lowercased()
+                guard ext == "png" || ext == strokeExtension else { continue }
+                let destination = target.appendingPathComponent(file.lastPathComponent)
+                guard !manager.fileExists(atPath: destination.path) else { continue }
+                try? manager.copyItem(at: file, to: destination)
+            }
+        }
+    }
+
+    // MARK: - Embedded copies
+
+    /// Drawing bytes that came out of the store, keyed by file name. Reads go
+    /// here first, so a deleted cache is invisible to the app.
+    nonisolated(unsafe) private(set) static var embedded: [String: Data] = [:]
+
+    /// Envelope entries built for the last save, reused until a drawing changes.
+    nonisolated(unsafe) private static var cachedAssets: [NoteAsset]?
+
+    /// Takes ownership of the drawings a store just decrypted, and makes sure
+    /// the cache has them on disk for the code that reads files directly.
+    static func adopt(_ assets: [NoteAsset]) {
+        guard !assets.isEmpty else { return }
+        for asset in assets {
+            embedded[asset.name] = asset.data
+            write(asset.data, to: asset.name)
+        }
+        // Rebuild the list on the next save: the store may be older than a
+        // drawing this Mac wrote, and that file still has to be embedded.
+        cachedAssets = nil
+    }
+
+    /// The assets a store should embed: every file its notes reference, read
+    /// from the store's own copy first, then from the cache.
+    static func assets(for saved: SavedNotes) -> [NoteAsset] {
+        if let cachedAssets { return cachedAssets }
+        var names = Set<String>()
+        for note in saved.notes {
+            for name in [note.drawingStrokeFile, note.drawingPreviewFile, note.drawingFile].compactMap({ $0 }) {
+                names.insert(name)
+            }
+            // Canvas cards carry pictures too. They live in the same envelope,
+            // so a `.nty` with a picture on a board is still one file.
+            for name in note.canvasBlocks.compactMap(\.assetName) {
+                names.insert(name)
+            }
+        }
+        var assets: [NoteAsset] = []
+        for name in names.sorted() {
+            guard let bytes = data(for: name) else { continue }
+            let kind = name.lowercased().hasSuffix("." + strokeExtension) ? "stroke" : "png"
+            assets.append(NoteAsset(name: name, kind: kind, data: bytes))
+        }
+        cachedAssets = assets
+        return assets
+    }
+
+    /// Invalidates the cached envelope entries after a drawing changes.
+    static func drawingDidChange() {
+        cachedAssets = nil
+    }
+
+    /// File bytes for a stored name: embedded copy first, cache second.
+    static func data(for name: String) -> Data? {
+        let file = (name as NSString).lastPathComponent
+        if let data = embedded[file] { return data }
+        return try? Data(contentsOf: drawingsDirectory.appendingPathComponent(file))
+    }
+
+    private static func write(_ data: Data, to name: String) {
+        let file = (name as NSString).lastPathComponent
+        let destination = drawingsDirectory.appendingPathComponent(file)
+        guard !FileManager.default.fileExists(atPath: destination.path) else { return }
+        try? data.write(to: destination, options: .atomic)
     }
 
     /// Writes PNG bytes under the drawings directory and returns the final,
@@ -25,6 +137,8 @@ enum DrawingMedia {
         let directory = drawingsDirectory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: directory.appendingPathComponent(file), options: .atomic)
+        embedded[file] = data
+        drawingDidChange()
         return file
     }
 
@@ -54,19 +168,24 @@ enum DrawingMedia {
         let directory = drawingsDirectory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: directory.appendingPathComponent(file), options: .atomic)
+        embedded[file] = data
+        drawingDidChange()
         return file
     }
 
     /// The stored stroke data for a sidecar file name, or nil when missing.
     static func strokeData(for name: String) -> Data? {
         guard name.lowercased().hasSuffix("." + strokeExtension) else { return nil }
-        return try? Data(contentsOf: drawingsDirectory.appendingPathComponent(name))
+        return data(for: name)
     }
 
     /// Deletes one stroke sidecar; a missing file is not an error.
     static func removeStrokeFile(_ name: String) {
         guard name.lowercased().hasSuffix("." + strokeExtension) else { return }
-        try? FileManager.default.removeItem(at: drawingsDirectory.appendingPathComponent(name))
+        let file = (name as NSString).lastPathComponent
+        embedded[file] = nil
+        drawingDidChange()
+        try? FileManager.default.removeItem(at: drawingsDirectory.appendingPathComponent(file))
     }
 
     /// Deletes stroke sidecars no note references, mirroring `pruneOrphans`.
@@ -101,24 +220,33 @@ enum DrawingMedia {
         }
     }
 
-    /// Absolute URL for a stored drawing file name.
+    /// Absolute URL for a stored file name. Keeps the file's own extension:
+    /// coercing a `.pkdrawing` to `.png` used to make stroke assets unreadable.
     static func url(for name: String) -> URL {
-        drawingsDirectory.appendingPathComponent(sanitizedName(name))
+        let file = (name as NSString).lastPathComponent
+        guard !file.isEmpty, file != ".", file != ".." else {
+            return drawingsDirectory.appendingPathComponent(sanitizedName(name))
+        }
+        return drawingsDirectory.appendingPathComponent(file)
     }
 
-    /// Whether a drawing file exists on disk.
+    /// Whether a drawing file is available, from the store or the cache.
     static func exists(_ name: String) -> Bool {
-        FileManager.default.fileExists(atPath: url(for: name).path)
+        data(for: name) != nil
     }
 
     /// Deletes a drawing file; a missing file is not an error.
     static func remove(_ name: String) {
+        let file = (name as NSString).lastPathComponent
+        embedded[file] = nil
+        drawingDidChange()
         try? FileManager.default.removeItem(at: url(for: name))
     }
 
-    /// The stored image, or nil when the file is gone or unreadable.
+    /// The stored image, or nil when the bytes are gone or unreadable.
     static func image(for name: String) -> NSImage? {
-        NSImage(contentsOf: url(for: name))
+        if let bytes = data(for: name) { return NSImage(data: bytes) }
+        return NSImage(contentsOf: url(for: name))
     }
 
     /// Deletes PNG files in the drawings directory that no note references.

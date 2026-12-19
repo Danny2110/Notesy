@@ -158,23 +158,38 @@ final class AmbientBackdropView: NSView {
         needsDisplay = true
     }
 
+    /// Basic has no accent to refract, so it gets a neutral white/graphite ramp
+    /// instead of the warm paper one the colourful themes share.
+    var neutral: Bool = false { didSet { needsDisplay = true } }
+
     override var isOpaque: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
         let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         var top: NSColor
         var bottom: NSColor
-        switch (tone, isDark) {
-        case (.chrome, false): top = NSColor(srgbRed: 0.973, green: 0.965, blue: 0.945, alpha: 1)
-                               bottom = NSColor(srgbRed: 0.902, green: 0.890, blue: 0.867, alpha: 1)
-        case (.chrome, true):  top = NSColor(srgbRed: 0.153, green: 0.149, blue: 0.157, alpha: 1)
-                               bottom = NSColor(srgbRed: 0.106, green: 0.102, blue: 0.110, alpha: 1)
-        case (.paper, false):  top = NSColor(srgbRed: 0.988, green: 0.980, blue: 0.965, alpha: 1)
-                               bottom = NSColor(srgbRed: 0.949, green: 0.933, blue: 0.902, alpha: 1)
-        case (.paper, true):   top = NSColor(srgbRed: 0.125, green: 0.122, blue: 0.118, alpha: 1)
-                               bottom = NSColor(srgbRed: 0.086, green: 0.084, blue: 0.082, alpha: 1)
+        if neutral {
+            switch isDark {
+            case false:
+                top = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1)
+                bottom = NSColor(srgbRed: 0.965, green: 0.965, blue: 0.972, alpha: 1)
+            case true:
+                top = NSColor(srgbRed: 0.150, green: 0.150, blue: 0.158, alpha: 1)
+                bottom = NSColor(srgbRed: 0.098, green: 0.098, blue: 0.105, alpha: 1)
+            }
+        } else {
+            switch (tone, isDark) {
+            case (.chrome, false): top = NSColor(srgbRed: 0.973, green: 0.965, blue: 0.945, alpha: 1)
+                                   bottom = NSColor(srgbRed: 0.902, green: 0.890, blue: 0.867, alpha: 1)
+            case (.chrome, true):  top = NSColor(srgbRed: 0.153, green: 0.149, blue: 0.157, alpha: 1)
+                                   bottom = NSColor(srgbRed: 0.106, green: 0.102, blue: 0.110, alpha: 1)
+            case (.paper, false):  top = NSColor(srgbRed: 0.988, green: 0.980, blue: 0.965, alpha: 1)
+                                   bottom = NSColor(srgbRed: 0.949, green: 0.933, blue: 0.902, alpha: 1)
+            case (.paper, true):   top = NSColor(srgbRed: 0.125, green: 0.122, blue: 0.118, alpha: 1)
+                                   bottom = NSColor(srgbRed: 0.086, green: 0.084, blue: 0.082, alpha: 1)
+            }
         }
-        if let accent {
+        if let accent, !neutral {
             let strength: CGFloat = isDark ? 0.18 : 0.12
             top = Self.blend(top, toward: accent, strength)
             bottom = Self.blend(bottom, toward: accent, strength * 0.6)
@@ -210,6 +225,8 @@ final class RoundedCardView: NSView {
     var cornerRadius: CGFloat = 14 { didSet { needsDisplay = true } }
     var fillColor: NSColor = .controlBackgroundColor { didSet { needsDisplay = true } }
     var borderColor: NSColor? = .separatorColor { didSet { needsDisplay = true } }
+    /// Textured paper sheet drawn over the fill and clipped to the card.
+    var image: NSImage? { didSet { needsDisplay = true } }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -221,6 +238,17 @@ final class RoundedCardView: NSView {
                                 xRadius: cornerRadius, yRadius: cornerRadius)
         fillColor.setFill()
         path.fill()
+        if let image, image.size.width > 0, image.size.height > 0 {
+            NSGraphicsContext.saveGraphicsState()
+            path.addClip()
+            let scale = max(bounds.width / image.size.width, bounds.height / image.size.height)
+            let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+            image.draw(in: NSRect(x: (bounds.width - size.width) / 2,
+                                  y: (bounds.height - size.height) / 2,
+                                  width: size.width, height: size.height),
+                       from: .zero, operation: .sourceOver, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
+        }
         if let borderColor {
             borderColor.withAlphaComponent(0.55).setStroke()
             path.lineWidth = 1
