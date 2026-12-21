@@ -306,28 +306,68 @@ renderCanvas();
 const brewButton = document.querySelector('#copy-brew');
 if (brewButton) {
   const brewLabel = brewButton.querySelector('#brew-copy-label');
-  const brewTimer = { id: 0 };
-  brewButton.addEventListener('click', async () => {
-    const command = brewButton.dataset.command;
-    try {
-      await navigator.clipboard.writeText(command);
-    } catch {
-      const field = document.createElement('textarea');
-      field.value = command;
-      field.setAttribute('readonly', '');
-      field.style.position = 'fixed';
-      field.style.opacity = '0';
-      document.body.append(field);
-      field.select();
-      document.execCommand('copy');
-      field.remove();
-    }
-    brewButton.classList.add('copied');
-    brewLabel.textContent = 'COPIED';
-    clearTimeout(brewTimer.id);
-    brewTimer.id = setTimeout(() => {
-      brewButton.classList.remove('copied');
+  const brewCode = brewButton.querySelector('code');
+  let brewTimer = 0;
+
+  const setBrewState = (label, copied) => {
+    brewButton.classList.toggle('copied', copied === true);
+    brewButton.classList.toggle('copy-failed', copied === false);
+    brewLabel.textContent = label;
+    clearTimeout(brewTimer);
+    brewTimer = setTimeout(() => {
+      brewButton.classList.remove('copied', 'copy-failed');
       brewLabel.textContent = 'COPY';
-    }, 1800);
+    }, copied === false ? 4000 : 1800);
+  };
+
+  const selectCommand = () => {
+    const range = document.createRange();
+    range.selectNodeContents(brewCode);
+    const selection = document.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+
+  // Synchronous copy first: it runs inside the click itself, so Safari and
+  // embedded webviews still treat it as a user action.
+  const copyWithTextarea = (text) => {
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.setAttribute('aria-hidden', 'true');
+    field.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;';
+    document.body.append(field);
+    field.focus({ preventScroll: true });
+    field.select();
+    field.setSelectionRange(0, text.length);
+    let copied = false;
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+    field.remove();
+    return copied;
+  };
+
+  brewButton.addEventListener('click', () => {
+    const command = brewButton.dataset.command;
+    if (copyWithTextarea(command)) {
+      brewButton.focus({ preventScroll: true });
+      setBrewState('COPIED', true);
+      return;
+    }
+    const fallback = () => {
+      selectCommand();
+      setBrewState('PRESS ⌘C', false);
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(command).then(
+        () => setBrewState('COPIED', true),
+        fallback
+      );
+      return;
+    }
+    fallback();
   });
 }
