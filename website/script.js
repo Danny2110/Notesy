@@ -302,3 +302,32 @@ window.addEventListener('resize', () => {
 });
 renderNotes();
 renderCanvas();
+
+const brewButton = document.querySelector('#copy-brew');
+if (brewButton) {
+  const brewLabel = brewButton.querySelector('#brew-copy-label');
+  const brewTimer = { id: 0 };
+  brewButton.addEventListener('click', async () => {
+    const command = brewButton.dataset.command;
+    try {
+      await navigator.clipboard.writeText(command);
+    } catch {
+      const field = document.createElement('textarea');
+      field.value = command;
+      field.setAttribute('readonly', '');
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      document.body.append(field);
+      field.select();
+      document.execCommand('copy');
+      field.remove();
+    }
+    brewButton.classList.add('copied');
+    brewLabel.textContent = 'COPIED';
+    clearTimeout(brewTimer.id);
+    brewTimer.id = setTimeout(() => {
+      brewButton.classList.remove('copied');
+      brewLabel.textContent = 'COPY';
+    }, 1800);
+  });
+}
