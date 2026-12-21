@@ -306,7 +306,7 @@ renderCanvas();
 const brewButton = document.querySelector('#copy-brew');
 if (brewButton) {
   const brewLabel = brewButton.querySelector('#brew-copy-label');
-  const brewCode = brewButton.querySelector('code');
+  const brewText = brewButton.querySelector('.brew-text');
   let brewTimer = 0;
 
   const setBrewState = (label, copied) => {
@@ -322,7 +322,7 @@ if (brewButton) {
 
   const selectCommand = () => {
     const range = document.createRange();
-    range.selectNodeContents(brewCode);
+    range.selectNodeContents(brewText);
     const selection = document.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
