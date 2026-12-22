@@ -218,3 +218,13 @@ body.dark{--paper:#262623;--ink:#f2f0e9;--line:#44433e}.dark .topbar{background:
 .dark-demo .demo-table th{background:#3d3d37;color:#f2eee4}
 .table-picker-custom input{appearance:textfield;-moz-appearance:textfield}
 .table-picker-custom input::-webkit-outer-spin-button,.table-picker-custom input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+
+/* 07 — wide settings & about card */
+.new-card.wide{grid-column:1/-1;flex-direction:row}
+.new-card.wide .new-visual{flex:0 0 41%;height:250px;border-bottom:0;border-right:1px solid #eeebe4;overflow:hidden}
+.settings-visual{background:linear-gradient(145deg,#f1eee6,#e9e4d9);display:block}
+.new-settings{width:100%;height:100%;object-fit:contain;padding:16px}
+.new-card.wide .new-text{flex:1;padding:24px 26px}
+.new-card.wide .new-text h3{font-size:19px}
+.new-card.wide .new-text p{max-width:none;font-size:11px}
+@media(max-width:760px){.new-card.wide{flex-direction:column}.new-card.wide .new-visual{flex:none;width:100%;height:210px;border-right:0;border-bottom:1px solid #eeebe4}.new-card.wide .new-text{padding:18px 20px 22px}}
