@@ -1,7 +1,9 @@
 const notes = [
   { title: 'Moral message in “A Christmas Carol”', date: 'Nov 6, 2026 at 10:24 AM', detail: 'Canvas · 2 cards', cardTitle: 'This weeks tip.', cardBody: 'Notesy Canvas.\nAdd attachments with', cardCount: 2, arrows: [{ x1: .45, y1: .38, x2: .54, y2: .38 }] },
   { title: 'Western culture', date: 'Nov 5, 2026 at 7:40 AM', detail: 'Canvas · 1 card', cardTitle: 'Western culture', cardBody: 'Core concepts in Western culture\nOrigins: rooted in ancient Greece and Rome.\nThree pillars: philosophy, Christianity, and empiricism.\n\nA note can keep growing while it stays easy to find.', cardCount: 1, arrows: [] },
+  { title: 'Private notes', date: 'Nov 3, 2026 at 9:12 PM', detail: 'Locked', cardTitle: 'Private notes', cardBody: 'Just for you.', cardCount: 1, arrows: [], locked: true },
 ];
+let openTabs = [0, 1];
 let currentNote = 0;
 let cardCount = 2;
 let zoom = 100;
@@ -31,7 +33,7 @@ function visibleNotes() {
   const query = document.querySelector('#search').value.trim().toLowerCase();
   return notes.map((note, index) => ({ note, index })).filter(({ note }) => {
     const folderMatch = activeFolder === 'All iCloud' || activeFolder === 'Notes' || note.quick === true || note.detail.includes('Canvas');
-    return folderMatch && (!query || note.title.toLowerCase().includes(query) || note.cardBody.toLowerCase().includes(query));
+    return folderMatch && (!query || note.title.toLowerCase().includes(query) || (note.cardBody || '').toLowerCase().includes(query));
   });
 }
 function renderNotes() {
@@ -40,22 +42,62 @@ function renderNotes() {
   document.querySelector('#empty-search').classList.toggle('show', matches.length === 0);
   matches.forEach(({ note, index }) => {
     const row = document.createElement('button');
-    row.className = `note-row${index === currentNote ? ' selected' : ''}`;
-    row.innerHTML = `<strong>${escapeHTML(note.title)}</strong><span>${escapeHTML(note.date)}</span><small>${escapeHTML(note.detail)}</small>`;
+    row.className = `note-row${index === currentNote ? ' selected' : ''}${note.locked ? ' locked' : ''}`;
+    if (note.locked) {
+      row.innerHTML = `<strong>${escapeHTML(note.title)}</strong><span class="row-lock"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/></svg>Locked</span>`;
+    } else {
+      row.innerHTML = `<strong>${escapeHTML(note.title)}</strong><span>${escapeHTML(note.date)}</span><small>${escapeHTML(note.detail)}</small>`;
+    }
     row.addEventListener('click', () => selectNote(index));
     notesList.append(row);
   });
+  renderTabs();
+}
+function renderTabs() {
+  const shelf = document.querySelector('#demo-tabs');
+  shelf.innerHTML = '';
+  openTabs.forEach(index => {
+    if (!notes[index]) return;
+    const tab = document.createElement('div');
+    tab.className = `demo-tab${index === currentNote ? ' active' : ''}`;
+    tab.innerHTML = `<span>${escapeHTML(notes[index].title)}</span><button class="tab-close" type="button" aria-label="Close ${escapeHTML(notes[index].title)}">×</button>`;
+    tab.addEventListener('click', event => {
+      if (event.target.closest('.tab-close')) return;
+      selectNote(index);
+    });
+    tab.querySelector('.tab-close').addEventListener('click', () => closeTab(index));
+    shelf.append(tab);
+  });
+  const add = document.createElement('button');
+  add.className = 'demo-tab-add';
+  add.type = 'button';
+  add.setAttribute('aria-label', 'Open a new note');
+  add.textContent = '＋';
+  add.addEventListener('click', createNote);
+  shelf.append(add);
+}
+function closeTab(index) {
+  if (openTabs.length <= 1) { showToast('Keep at least one tab open.'); return; }
+  openTabs = openTabs.filter(tab => tab !== index);
+  if (index === currentNote) selectNote(openTabs.at(-1));
+  else renderTabs();
 }
 function selectNote(index) {
   if (!notes[index]) return;
   currentNote = index;
   const note = notes[index];
+  if (!openTabs.includes(index)) openTabs = [...openTabs, index];
   document.querySelector('#text-title').textContent = note.title;
   document.querySelector('#text-date').textContent = note.date;
   document.querySelector('#text-body').innerHTML = `<p>${escapeHTML(note.cardBody).replaceAll('\n', '<br>')}</p>`;
   document.querySelector('#view-title').textContent = activeFolder === 'Canvas' ? 'Canvas' : 'Notes';
+  const lockedCard = document.querySelector('#locked-card');
+  const isLocked = note.locked === true;
+  lockedCard.hidden = !isLocked;
+  document.querySelector('#canvas-space').style.visibility = isLocked ? 'hidden' : '';
+  document.querySelector('.zoom-hud').style.visibility = isLocked ? 'hidden' : '';
   renderNotes();
-  renderCanvas(note);
+  if (!isLocked) renderCanvas(note);
 }
 function renderCanvas(note = notes[currentNote]) {
   cardCount = note.cardCount || 1;
@@ -175,6 +217,21 @@ function stopDrag(event) {
   event.currentTarget.removeEventListener('pointermove', moveCard);
   dragState = null;
 }
+function createNote() {
+  notes.unshift({ title: 'A new note', date: 'Nov 6, 2026 just now', detail: 'Quick Note', folder: 'Quick Notes', quick: true, cardTitle: 'A new thought', cardBody: 'Start wherever you are.' });
+  openTabs = openTabs.map(index => index + 1);
+  openTabs.push(0);
+  currentNote = 0;
+  activeFolder = 'Quick Notes';
+  document.querySelectorAll('.folder-row').forEach(row => row.classList.toggle('active', row.dataset.folder === activeFolder));
+  document.querySelector('#canvas-panel').classList.add('hidden');
+  document.querySelector('#text-panel').classList.remove('hidden');
+  document.querySelector('#view-title').textContent = 'Quick Note';
+  document.querySelector('#text-title').textContent = 'A new note';
+  document.querySelector('#text-body').innerHTML = '<p>Start typing your thought here…</p>';
+  renderNotes();
+  showToast('A fresh note, ready when you are.');
+}
 function addCanvasCard(title = 'A new thought', body = 'Give this idea a little room to grow.') {
   const offset = (nextCard++ % 4) * 4;
   const card = createCard(title, body, 27 + offset, 57 - offset, 'card-added');
@@ -218,19 +275,7 @@ document.querySelector('#add-folder').addEventListener('click', () => {
   });
   showToast('A new folder is ready.');
 });
-document.querySelector('#new-note').addEventListener('click', () => {
-  notes.unshift({ title: 'A new note', date: 'Nov 6, 2026 just now', detail: 'Quick Note', folder: 'Quick Notes', quick: true, cardTitle: 'A new thought', cardBody: 'Start wherever you are.' });
-  currentNote = 0;
-  activeFolder = 'Quick Notes';
-  document.querySelectorAll('.folder-row').forEach(row => row.classList.toggle('active', row.dataset.folder === activeFolder));
-  document.querySelector('#canvas-panel').classList.add('hidden');
-  document.querySelector('#text-panel').classList.remove('hidden');
-  document.querySelector('#view-title').textContent = 'Quick Note';
-  document.querySelector('#text-title').textContent = 'A new note';
-  document.querySelector('#text-body').innerHTML = '<p>Start typing your thought here…</p>';
-  renderNotes();
-  showToast('A fresh note, ready when you are.');
-});
+document.querySelector('#new-note').addEventListener('click', createNote);
 document.querySelector('#add-card').addEventListener('click', () => addCanvasCard());
 document.querySelector('#connect-cards').addEventListener('click', toggleArrowMode);
 document.querySelector('#canvas-panel').addEventListener('pointerdown', event => {
@@ -293,9 +338,172 @@ document.addEventListener('click', event => {
 });
 document.querySelector('#format-text').addEventListener('click', () => showToast('Select a card title to give it a little emphasis.'));
 document.querySelector('#add-checklist').addEventListener('click', () => addCanvasCard('A little checklist', '☐ Make a note\n☐ Add one more thought'));
-document.querySelector('#add-table').addEventListener('click', () => addCanvasCard('A small table', 'Idea         | Next step\nOne thought | Let it grow'));
+const tablePicker = document.querySelector('#table-picker');
+const tableButton = document.querySelector('#add-table');
+function openTablePicker() {
+  const win = demoWindow.getBoundingClientRect();
+  const rect = tableButton.getBoundingClientRect();
+  const width = 214;
+  tablePicker.hidden = false;
+  const left = Math.max(8, Math.min(win.width - width - 8, rect.left - win.left + rect.width / 2 - width / 2));
+  tablePicker.style.left = `${left}px`;
+  tablePicker.style.top = `${rect.bottom - win.top + 6}px`;
+  document.querySelector('#table-cols').focus({ preventScroll: true });
+}
+function closeTablePicker() { tablePicker.hidden = true; }
+function insertTable(columns, rows) {
+  const clamp = (value, min, max, fallback) => {
+    const number = parseInt(value, 10);
+    return Number.isFinite(number) ? Math.max(min, Math.min(max, number)) : fallback;
+  };
+  columns = clamp(columns, 1, 12, 3);
+  rows = clamp(rows, 2, 20, 3);
+  const offset = (nextCard++ % 4) * 4;
+  const card = document.createElement('article');
+  card.className = 'canvas-card card-table-card focused';
+  card.style.left = `${19 + offset}%`;
+  card.style.top = `${27 - offset}%`;
+  const heading = document.createElement('h3');
+  heading.contentEditable = 'true';
+  heading.textContent = 'A table';
+  const table = document.createElement('table');
+  table.className = 'demo-table';
+  for (let r = 0; r < rows; r++) {
+    const tr = document.createElement('tr');
+    for (let c = 0; c < columns; c++) {
+      const cell = document.createElement(r === 0 ? 'th' : 'td');
+      cell.contentEditable = 'true';
+      cell.textContent = r === 0 ? `Column ${c + 1}` : '';
+      tr.append(cell);
+    }
+    table.append(tr);
+  }
+  card.append(heading, table);
+  card.addEventListener('pointerdown', startDrag);
+  card.addEventListener('click', () => card.classList.add('focused'));
+  canvasCards.append(card);
+  cardCount++;
+  notes[currentNote].cardCount = cardCount;
+  notes[currentNote].detail = `Canvas · ${cardCount} cards`;
+  renderNotes();
+  closeTablePicker();
+  showToast(`${columns} × ${rows} table added.`);
+}
+tableButton.addEventListener('click', () => {
+  if (tablePicker.hidden) openTablePicker();
+  else closeTablePicker();
+});
+document.querySelectorAll('.table-preset').forEach(button => {
+  button.addEventListener('click', () => insertTable(button.dataset.columns, button.dataset.rows));
+});
+document.querySelector('#table-insert').addEventListener('click', () => {
+  insertTable(document.querySelector('#table-cols').value, document.querySelector('#table-rows').value);
+});
+['#table-cols', '#table-rows'].forEach(selector => {
+  document.querySelector(selector).addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      insertTable(document.querySelector('#table-cols').value, document.querySelector('#table-rows').value);
+    } else if (event.key === 'Escape') {
+      closeTablePicker();
+      tableButton.focus({ preventScroll: true });
+    }
+  });
+});
+document.addEventListener('click', event => {
+  if (!tablePicker.hidden && !event.target.closest('#table-picker') && !event.target.closest('#add-table')) closeTablePicker();
+});
+
+/* Quick Switcher */
+const switcher = document.querySelector('#demo-switcher');
+const switcherInput = document.querySelector('#switcher-input');
+const switcherResults = document.querySelector('#switcher-results');
+let switcherMatches = [];
+let switcherActive = 0;
+function rankNotes(query) {
+  const q = query.trim().toLowerCase();
+  const candidates = notes.map((note, index) => ({ note, index })).filter(({ note }) => !note.locked);
+  if (!q) return candidates;
+  const score = title => {
+    const text = title.toLowerCase();
+    if (text === q) return 0;
+    if (text.startsWith(q)) return 1;
+    if (text.includes(q)) return 2;
+    let at = 0;
+    for (const char of q) {
+      at = text.indexOf(char, at);
+      if (at < 0) return 99;
+      at += 1;
+    }
+    return 3;
+  };
+  return candidates.map(item => ({ ...item, score: score(item.note.title) })).filter(item => item.score < 99).sort((a, b) => a.score - b.score);
+}
+function renderSwitcher() {
+  switcherMatches = rankNotes(switcherInput.value);
+  switcherActive = Math.min(switcherActive, Math.max(0, switcherMatches.length - 1));
+  switcherResults.innerHTML = '';
+  if (!switcherMatches.length) {
+    const empty = document.createElement('div');
+    empty.className = 'switcher-result';
+    empty.textContent = 'No notes found';
+    switcherResults.append(empty);
+    return;
+  }
+  switcherMatches.forEach(({ note, index }, position) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `switcher-result${position === switcherActive ? ' active' : ''}`;
+    button.innerHTML = `<strong>${escapeHTML(note.title)}</strong><small>${escapeHTML(note.detail)}</small>`;
+    button.addEventListener('click', () => chooseSwitcher(index));
+    switcherResults.append(button);
+  });
+}
+function openSwitcher() {
+  switcher.classList.add('open');
+  switcherInput.value = '';
+  switcherActive = 0;
+  renderSwitcher();
+  switcherInput.focus({ preventScroll: true });
+}
+function closeSwitcher() { switcher.classList.remove('open'); }
+function chooseSwitcher(index) { closeSwitcher(); selectNote(index); }
+switcherInput.addEventListener('input', () => { switcherActive = 0; renderSwitcher(); });
+switcher.addEventListener('click', event => { if (event.target === switcher) closeSwitcher(); });
+document.addEventListener('keydown', event => {
+  const open = switcher.classList.contains('open');
+  if (!open && event.key.toLowerCase() === 'o' && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    openSwitcher();
+    return;
+  }
+  if (!open) return;
+  if (event.key === 'Escape') { event.preventDefault(); closeSwitcher(); }
+  else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    if (!switcherMatches.length) return;
+    switcherActive = (switcherActive + (event.key === 'ArrowDown' ? 1 : -1) + switcherMatches.length) % switcherMatches.length;
+    renderSwitcher();
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    if (switcherMatches[switcherActive]) chooseSwitcher(switcherMatches[switcherActive].index);
+  }
+});
+
+document.querySelector('#unlock-note').addEventListener('click', () => {
+  const note = notes[currentNote];
+  if (!note || !note.locked) return;
+  note.locked = false;
+  note.detail = 'Canvas · 1 card';
+  document.querySelector('#locked-card').hidden = true;
+  document.querySelector('#canvas-space').style.visibility = '';
+  document.querySelector('.zoom-hud').style.visibility = '';
+  renderNotes();
+  renderCanvas(note);
+  showToast('Private notes unlocked for this session.');
+});
 document.querySelector('#attach-file').addEventListener('click', () => showToast('Attachments can live right on a canvas card.'));
-document.querySelector('#import-notes').addEventListener('click', () => showToast('Import from Apple Notes is available in Notesy for Mac. Your originals stay in Apple Notes.'));
+
 document.querySelector('#share-note').addEventListener('click', () => showToast('Your note is ready to share from Notesy.'));
 window.addEventListener('resize', () => {
   renderArrows();
